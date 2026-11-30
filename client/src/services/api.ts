@@ -16,7 +16,9 @@ function withAbsoluteImagePath<T extends { imagePath?: string }>(report: T): T {
 
 export const api = {
   // Extract market report from WhatsApp text
-  async extractReport(message: string): Promise<ExtractionResponse> {
+  async extractReport(
+    message: string
+  ): Promise<ExtractionResponse & { kind?: 'rates' | 'arrivals'; arrivals?: ArrivalsBoardData }> {
     const res = await fetch(apiUrl('/api/reports/extract'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

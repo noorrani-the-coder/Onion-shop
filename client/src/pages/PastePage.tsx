@@ -247,7 +247,15 @@ export const PastePage: React.FC<PastePageProps> = ({ onExtractionSuccess }) => 
     setError(null);
 
     try {
+      setBoard(null);
+      setArrivalsDraft(null);
       const response = await api.extractReport(message);
+      // An arrivals board (bags + vehicles, no rates) has its own verify step
+      // and renderer, same as when it is read from an image.
+      if (response.kind === 'arrivals' && response.arrivals) {
+        setArrivalsDraft(response.arrivals);
+        return;
+      }
       if (response.isUnrelated) {
         setError("This message doesn't appear to be an APMC market rate report. Please verify or paste the mandi/vegetable report text.");
         setLoading(false);

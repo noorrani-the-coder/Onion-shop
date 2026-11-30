@@ -45,6 +45,26 @@ const acceptImage = (req: Request, res: Response, next: NextFunction): void => {
 };
 
 /**
+ * A forwarded or photographed board prints its own per-market vehicle totals
+ * ("145+350=495"). Compare them with what was read and say so, rather than
+ * letting a misread or mistyped count pass quietly.
+ */
+function addVehicleTotalWarnings(arrivals: ReturnType<typeof parseArrivalsMessage>): void {
+  const stated = arrivals.data.totalVehicles;
+  if (!stated?.parts.length) return;
+  arrivals.data.markets.forEach((m, i) => {
+    const printed = stated.parts[i];
+    if (printed === undefined) return;
+    const read = m.products.reduce((sum, p) => sum + (p.vehicleValue ?? 0), 0);
+    if (read !== printed) {
+      arrivals.warnings.push(
+        `${m.name}: vehicle counts add up to ${read}, but the board prints ${printed}. A number was probably misread or mistyped — please check them.`
+      );
+    }
+  });
+}
+
+/**
  * POST /api/reports/extract-image
  *
  * Reads a photographed or forwarded report and returns the same extraction the
@@ -68,7 +88,9 @@ router.post('/extract-image', acceptImage, async (req: Request, res: Response): 
       return;
     }
 
+    const tStart = Date.now();
     const transcript = await ImageTranscriber.transcribe(req.file.buffer);
+    console.log(`[extract-image] transcribe ${Date.now() - tStart}ms via ${transcript.reader ?? 'unknown'}`);
 
     /**
      * Two different reports arrive as pictures, and they are not the same data.
@@ -84,6 +106,8 @@ router.post('/extract-image', acceptImage, async (req: Request, res: Response): 
     const looksLikeArrivals = arrivals.data.markets.some(m => m.products.length > 0);
 
     if (looksLikeArrivals) {
+      // A photo can misread a digit (77 as 7); the board's own printed total catches it.
+      addVehicleTotalWarnings(arrivals);
       res.json({
         success: true,
         kind: 'arrivals',
@@ -91,16 +115,20 @@ router.post('/extract-image', acceptImage, async (req: Request, res: Response): 
         warnings: arrivals.warnings,
         rawMessage: transcript.text,
         transcribedFrom: transcript.source,
+        reader: transcript.reader,
       });
       return;
     }
 
+    const tExtract = Date.now();
     const extraction = await aiExtractor.extractMarketReport(transcript.text);
+    console.log(`[extract-image] structure ${Date.now() - tExtract}ms`);
     res.json({
       ...extraction,
       kind: 'rates',
       rawMessage: transcript.text,
       transcribedFrom: transcript.source,
+        reader: transcript.reader,
     });
   } catch (err: any) {
     console.error('Image extraction failed:', err);
@@ -125,6 +153,23 @@ router.post('/extract', async (req: Request, res: Response): Promise<void> => {
     }
 
     const { message } = parseResult.data;
+
+    // An arrivals board (products, bags, vehicles) is not a rate report: sent
+    // through the rate extractor its bag counts come back as prices and the
+    // second market is lost. Same check the image route makes.
+    const arrivals = parseArrivalsMessage(message);
+    if (arrivals.data.markets.some(m => m.products.length > 0)) {
+      addVehicleTotalWarnings(arrivals);
+      res.json({
+        success: true,
+        kind: 'arrivals',
+        arrivals: arrivals.data,
+        warnings: arrivals.warnings,
+        rawMessage: message,
+      });
+      return;
+    }
+
     const extraction = await aiExtractor.extractMarketReport(message);
 
     res.json(extraction);
