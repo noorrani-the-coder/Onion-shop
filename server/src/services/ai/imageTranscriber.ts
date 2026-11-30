@@ -72,7 +72,16 @@ export class ImageTranscriber {
    * into the parser and come back as a report with every field missing, which
    * looks like a bad photo instead of a failed call.
    */
-  public static async transcribe(imageBuffer: Buffer): Promise<TranscriptionResult> {
+  public static transcribe(imageBuffer: Buffer): Promise<TranscriptionResult> {
+    // One image at a time: two readers at once on a small host doubles peak memory.
+    const run = ImageTranscriber.queue.then(() => ImageTranscriber.transcribeNow(imageBuffer));
+    ImageTranscriber.queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  private static queue: Promise<void> = Promise.resolve();
+
+  private static async transcribeNow(imageBuffer: Buffer): Promise<TranscriptionResult> {
     const meta = await sharp(imageBuffer).metadata();
     if (!meta.width || !meta.height) throw new Error('That file does not look like an image.');
     if (meta.width < MIN_USEFUL_WIDTH) {
@@ -90,12 +99,15 @@ export class ImageTranscriber {
      * choice is made per image from checks the report itself provides.
      */
     const candidates: { reader: string; text: string; sentWidth: number }[] = [];
-    const jobs: Promise<void>[] = [
-      PaddleOcr.recognise(imageBuffer).then(
-        r => { if (r.text.trim()) candidates.push({ reader: 'paddleocr', text: r.text, sentWidth: meta.width as number }); },
-        err => console.warn('PaddleOCR failed:', (err as Error).message)
-      ),
-    ];
+    const jobs: Promise<void>[] = [];
+    if (PaddleOcr.isEnabled()) {
+      jobs.push(
+        PaddleOcr.recognise(imageBuffer).then(
+          r => { if (r.text.trim()) candidates.push({ reader: 'paddleocr', text: r.text, sentWidth: meta.width as number }); },
+          err => console.warn('PaddleOCR failed:', (err as Error).message)
+        )
+      );
+    }
     if (NemotronParse.isConfigured) {
       jobs.push(
         NemotronParse.transcribe(imageBuffer).then(
@@ -142,13 +154,15 @@ export class ImageTranscriber {
         `That image is only ${meta.width}px wide — too small to read rates from reliably. Send a larger screenshot.`
       );
     }
-    try {
-      const r = await PaddleOcr.recognise(imageBuffer);
-      if (r.text.trim()) {
-        return { text: r.text, source: { width: meta.width, height: meta.height, sentWidth: meta.width } };
+    if (PaddleOcr.isEnabled()) {
+      try {
+        const r = await PaddleOcr.recognise(imageBuffer);
+        if (r.text.trim()) {
+          return { text: r.text, source: { width: meta.width, height: meta.height, sentWidth: meta.width }, reader: 'paddleocr' };
+        }
+      } catch (err) {
+        console.warn('PaddleOCR failed, falling back to Tesseract:', (err as Error).message);
       }
-    } catch (err) {
-      console.warn('PaddleOCR failed, falling back to Tesseract:', (err as Error).message);
     }
     return this.transcribeWithOcr(imageBuffer);
   }

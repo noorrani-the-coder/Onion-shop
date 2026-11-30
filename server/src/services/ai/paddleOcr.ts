@@ -48,7 +48,34 @@ function getEngine(): Promise<OcrEngine> {
   return enginePromise;
 }
 
+/**
+ * PaddleOCR (ONNX runtime + OpenCV) needs roughly 700-900 MB while it reads an
+ * image. On a 512 MB host (e.g. Render's free tier) that gets the process
+ * killed, so it only runs when there is room for it:
+ *
+ *   ENABLE_PADDLE_OCR=true   force on
+ *   ENABLE_PADDLE_OCR=false  force off
+ *   (unset)                  on only if the container/host has >= 1.5 GB
+ *
+ * With it off, images are read by Nemotron (if NVIDIA_API_KEY is set), then
+ * Tesseract. The limit is read from the container's cgroup when there is one.
+ */
+const MIN_PADDLE_BYTES = 1.5 * 1024 * 1024 * 1024;
+
+function memoryLimitBytes(): number {
+  const constrained = (process as any).constrainedMemory?.() as number | undefined;
+  return constrained && constrained > 0 ? Math.min(constrained, os.totalmem()) : os.totalmem();
+}
+
 export const PaddleOcr = {
+  /** Whether this host has enough memory to run the local PaddleOCR reader. */
+  isEnabled(): boolean {
+    const flag = (process.env.ENABLE_PADDLE_OCR || '').toLowerCase();
+    if (flag === 'true') return true;
+    if (flag === 'false') return false;
+    return memoryLimitBytes() >= MIN_PADDLE_BYTES;
+  },
+
   /** Resolves true when the native ONNX runtime loads on this host. */
   async isAvailable(): Promise<boolean> {
     try {
