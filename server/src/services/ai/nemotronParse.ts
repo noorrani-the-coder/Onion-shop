@@ -72,7 +72,20 @@ export class NemotronParse {
  * row, so "ONION & 11,477 & BAGS & 35 \\" becomes "ONION 11,477 BAGS 35".
  */
 export function cleanParseOutput(content: string): string {
-  let t = content;
+  /**
+   * The model lists blocks by type, not by position: on a two-section rate
+   * poster it returns every heading first and then both tables, so the rows
+   * lose the heading they sit under (and all of them end up under the last
+   * heading it printed). Each block is wrapped in its own coordinates —
+   * "<x_0.03><y_0.34> ...text... <x_0.96><y_0.51><class_Table>", the leading
+   * pair being the top-left corner — so sorting by that corner restores the
+   * order a person reads the page in.
+   */
+  const BLOCK_RE = /<x_([\d.]+)><y_([\d.]+)>([\s\S]*?)<x_[\d.]+><y_[\d.]+><class_[\w-]+>/g;
+  const blocks = [...content.matchAll(BLOCK_RE)].map(m => ({ x: Number(m[1]), y: Number(m[2]), text: m[3] }));
+  let t = blocks.length
+    ? blocks.sort((a, b) => a.y - b.y || a.x - b.x).map(b => b.text).join('\n')
+    : content;
 
   // Layout tokens: <x_0.12> <y_0.30> <class_Section-header> <...>
   t = t.replace(/<(?:x|y)_[\d.]+>/g, '').replace(/<class_[\w-]+>/g, '');
@@ -87,6 +100,8 @@ export function cleanParseOutput(content: string): string {
   t = t.replace(/\*\*|__/g, '').replace(/^#{1,6}\s+/gm, '');
   // Markdown emphasis on single words: _BAGS_ / *BAGS* -> BAGS
   t = t.replace(/(^|[\s(])[_*]+([A-Za-z][A-Za-z .&/-]*?)[_*]+(?=$|[\s).,:])/gm, '$1$2');
+  // Italic wrappers around a whole line or phrase: "_kindly avoid arguments,_"
+  t = t.replace(/^_+|_+$/gm, '');
   // Markdown table pipes and separator rows.
   t = t.replace(/^[ \t]*\|?[ \t]*:?-{2,}[-|: \t]*$/gm, '').replace(/[ \t]*\|[ \t]*/g, ' ');
 
