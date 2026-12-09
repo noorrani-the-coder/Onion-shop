@@ -58,7 +58,7 @@ const META_LINE_RE =
 
 /** A label followed by a rate: "BIG. 4800-5000", "Medium Rs.4200-4800". */
 const ROW_LINE_RE =
-  /^\s*([A-Za-z0-9][A-Za-z0-9 ()/.&'%-]*?)\s*[:.\-|]*\s*(?:₹|Rs\.?|INR)?\s*((?:\d[\d,]*)\s*(?:[-–—/]|to)\s*(?:₹|Rs\.?|INR)?\s*(?:\d[\d,]*)|\d[\d,]*)\s*$/i;
+  /^\s*([A-Za-z0-9][A-Za-z0-9 ()/.&'%-]*?)\s*[:.\-–—|]*\s*(?:₹|Rs\.?|INR)?\s*((?:\d[\d,]*)\s*(?:[-–—/]|to)\s*(?:₹|Rs\.?|INR)?\s*(?:\d[\d,]*)|\d[\d,]*)\s*$/i;
 
 /**
  * Reads the message as a sequence of titled sections, using shape alone.
@@ -133,6 +133,10 @@ export function parseSections(lines: string[]): ReportSection[] {
         continue;
       }
     }
+
+    // "Golty, Golta, medium  No sales" is a status note for a row, not a heading:
+    // opening a section for it would swallow the real heading that follows.
+    if (/\bno\s+sales?\b/i.test(line)) continue;
 
     // Anything else with letters in it is a heading. A date or a bare number
     // never reaches here, having been taken by META_LINE_RE or the row branch.
