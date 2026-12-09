@@ -54,7 +54,7 @@ export function parsePriceRange(text: string | null | undefined): PriceRange | n
  * sign-off), so recognising them costs nothing in flexibility.
  */
 const META_LINE_RE =
-  /^\s*(?:date\b|dt\b|apmc\s*wise|arrivals?\b|total\s+(?:vehicles?|trucks?|bags?)\b|sales?\b|weather\b|rates?\s+for\b|note[s:]?\b|thanks\b|regards\b|good\s+(?:morning|evening)\b)/i;
+  /^\s*(?:date(?![a-z])|dt\b|apmc\s*wise|arrivals?\b|total\s+(?:vehicles?|trucks?|bags?)\b|sales?\b|weather\b|rates?\s+for\b|note[s:]?\b|thanks\b|regards\b|good\s+(?:morning|evening)\b)/i;
 
 /** A label followed by a rate: "BIG. 4800-5000", "Medium Rs.4200-4800". */
 const ROW_LINE_RE =
@@ -75,7 +75,15 @@ export function parseSections(lines: string[]): ReportSection[] {
   const sections: ReportSection[] = [];
   let current: ReportSection | null = null;
 
-  for (const raw of lines) {
+  /** True when `text` is a priced row ("BIG 4000-4200"), not a count or a heading. */
+  const isPricedRow = (text: string): boolean => {
+    if (/\b(?:bags?|vehicles?|trucks?|lorr(?:y|ies)|loads?|quintals?|kgs?|tonn?es?|boxes|lots?)\b/i.test(text)) return false;
+    const m = text.match(ROW_LINE_RE);
+    return Boolean(m && /[A-Za-z]{3,}/.test(m[1]) && parsePriceRange(m[2]));
+  };
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const raw = lines[idx];
     const line = raw.trim();
     if (!line) continue;
 
@@ -84,6 +92,25 @@ export function parseSections(lines: string[]): ReportSection[] {
     const isCount = /\b(?:bags?|vehicles?|trucks?|lorr(?:y|ies)|loads?|quintals?|kgs?|tonn?es?|boxes|lots?)\b/i.test(line);
 
     if (META_LINE_RE.test(line)) {
+      // A poster prints each section's arrival count right under its heading
+      // ("ARRIVALS 65,326 bags"). That line belongs to the heading that is open
+      // and has no rows yet; closing the section here would drop the heading and
+      // send its rates to a generic "RATES" section.
+      // Only when a priced row follows straight away: a report-wide total line
+      // ("Arrival - 65,326 bags" under the report title) is followed by more
+      // headings, and must still close the section as before.
+      const nextLine = lines.slice(idx + 1).map(l => l.trim()).find(Boolean);
+      if (current && current.rows.length === 0 && /^\s*arrivals?\b/i.test(line) && nextLine && isPricedRow(nextLine)) {
+        const arr = line.match(/([0-9][0-9,.]*\s*\+?)\s*(bags?|vehicles?|trucks?|lorr(?:y|ies)|loads?|quintals?|kgs?|tonn?es?|boxes|lots?)\b/i);
+        if (arr) {
+          // If the heading itself carried a count ("325+ TRUCKS - MAHARASHTRA
+          // ONIONS") it was split off as the section count; it is part of the
+          // printed title, so put it back before the arrivals figure takes over.
+          if (current.count) current.title = `${current.count.toUpperCase()} - ${current.title}`;
+          current.count = `${arr[1].replace(/\s+/g, '')} ${arr[2].toLowerCase()}`;
+          continue;
+        }
+      }
       // A sign-off closes whatever section was open; a stray "Sales ok" in the
       // middle should not swallow the rows that follow it.
       current = null;
@@ -118,6 +145,7 @@ export function parseSections(lines: string[]): ReportSection[] {
       const title = line
         .replace(countMatch ? countMatch[0] : '', ' ')
         .replace(/[:\-|]+\s*$/, '')
+        .replace(/^[\s:\-|]+/, '') // "325+ TRUCKS - X" leaves "- X" once the count is split off
         .replace(/\s{2,}/g, ' ')
         .trim();
       if (title) {
