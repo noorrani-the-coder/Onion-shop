@@ -149,32 +149,50 @@ const KNOWN_WORDS = [
 ];
 const KNOWN_SET = new Set(KNOWN_WORDS);
 
-function unglueWords(line: string): string {
+/** Frequent single-letter OCR confusions in these reports' place names. */
+const OCR_FIXES: [RegExp, string][] = [[/VUAYAPURA/gi, 'VIJAYAPURA']];
+
+/** Splits one letters-only word into known words when it breaks cleanly; else returns it unchanged. */
+function splitKnown(raw: string): string {
+  let word = raw;
+  for (const [re, to] of OCR_FIXES) word = word.replace(re, to);
+  const upper = word.toUpperCase();
+  if (KNOWN_SET.has(upper)) return word;
+  if (word.length < 8) return word === raw ? raw : word;
+  // Shortest-split DP: dp[i] = word boundaries covering upper[0..i].
+  const dp: (number[] | null)[] = new Array(upper.length + 1).fill(null);
+  dp[0] = [];
+  for (let i = 1; i <= upper.length; i++) {
+    for (let j = Math.max(0, i - 14); j < i; j++) {
+      if (dp[j] && KNOWN_SET.has(upper.slice(j, i))) {
+        const cand = [...dp[j]!, i];
+        if (!dp[i] || cand.length < dp[i]!.length) dp[i] = cand;
+      }
+    }
+  }
+  const cuts = dp[upper.length];
+  if (!cuts || cuts.length < 2) return word;
+  const parts: string[] = [];
+  let prev = 0;
+  for (const c of cuts) { parts.push(word.slice(prev, c)); prev = c; }
+  return parts.join(' ');
+}
+
+function unglueWords(rawLine: string): string {
+  // "onions74,000+" / "RATES3000" / "DATE22.08.2026": a word fused to the number after it.
+  const line = rawLine.replace(/([A-Za-z]{3,})(?=\d)/g, '$1 ');
   return line
     .split(/(\s+)/)
     .map(tok => {
-      const m = /^([A-Za-z]{8,})([.,:;]*)$/.exec(tok);
+      // A number whose zeros were read as the letter o: "74,0o0+" -> "74,000+", "1OO" -> "100".
+      if (/^[\d,.+oO-]*\d[\d,.+oO-]*$/.test(tok) && /[oO]/.test(tok)) return tok.replace(/[oO]/g, '0');
+      // "TRUCKS-MAHARASHTRAONIONS" -> "TRUCKS - MAHARASHTRA ONIONS": the report
+      // layout puts spaces around the dash, and the parser keys on them.
+      const compound = /^([A-Za-z]+(?:-[A-Za-z]+)+)([.,:;]*)$/.exec(tok);
+      if (compound) return compound[1].split('-').map(splitKnown).join(' - ') + compound[2];
+      const m = /^([A-Za-z]+)([.,:;]*)$/.exec(tok);
       if (!m) return tok;
-      const word = m[1];
-      const upper = word.toUpperCase();
-      if (KNOWN_SET.has(upper)) return tok;
-      // Shortest-split DP: dp[i] = list of word boundaries covering upper[0..i].
-      const dp: (number[] | null)[] = new Array(upper.length + 1).fill(null);
-      dp[0] = [];
-      for (let i = 1; i <= upper.length; i++) {
-        for (let j = Math.max(0, i - 14); j < i; j++) {
-          if (dp[j] && KNOWN_SET.has(upper.slice(j, i))) {
-            const cand = [...dp[j]!, i];
-            if (!dp[i] || cand.length < dp[i]!.length) dp[i] = cand;
-          }
-        }
-      }
-      const cuts = dp[upper.length];
-      if (!cuts || cuts.length < 2) return tok;
-      const parts: string[] = [];
-      let prev = 0;
-      for (const c of cuts) { parts.push(word.slice(prev, c)); prev = c; }
-      return parts.join(' ') + m[2];
+      return splitKnown(m[1]) + m[2];
     })
     .join('');
 }
