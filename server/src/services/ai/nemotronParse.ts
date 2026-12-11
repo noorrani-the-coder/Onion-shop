@@ -50,13 +50,22 @@ export class NemotronParse {
       new Blob([JSON.stringify({ decoding: { max_output_tokens: 9000 } })], { type: 'application/json' })
     );
 
-    const res = await fetch(URL, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
-      body: form,
-      signal: AbortSignal.timeout(60_000),
-    });
-    if (!res.ok) {
+    // NVIDIA's hosted endpoint answers 503/429 now and then ("content safety
+    // screening is temporarily unavailable"). On a host with no other good reader
+    // that sends the image to Tesseract, so retry a couple of times first.
+    let res: Response | undefined;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      res = await fetch(URL, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+        body: form,
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (res.ok || (res.status !== 429 && res.status < 500) || attempt === 2) break;
+      await new Promise(r => setTimeout(r, 2000 * (attempt + 1)));
+    }
+    if (!res || !res.ok) {
+      if (!res) throw new Error('Nemotron Parse: no response.');
       throw new Error(`Nemotron Parse ${res.status}: ${(await res.text()).slice(0, 200)}`);
     }
 
