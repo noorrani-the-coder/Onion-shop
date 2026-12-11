@@ -117,7 +117,10 @@ export function parseSections(lines: string[]): ReportSection[] {
       continue;
     }
 
-    const rowMatch = !isCount ? line.match(ROW_LINE_RE) : null;
+    // "1-2 lot 4200-4500" is a priced row whose label is a lot size, not an
+    // arrivals count: it ends in a rate range, which a count line never does.
+    const isLotRow = isCount && /^\s*\d+\s*(?:[-–]\s*\d+)?\s+(?:lots?|loads?)\b/i.test(line) && /\d\s*[-–—]\s*\d[\d,]*\s*$/.test(line);
+    const rowMatch = !isCount || isLotRow ? line.match(ROW_LINE_RE) : null;
     if (rowMatch) {
       const label = rowMatch[1].replace(/[.\s]+$/, '').trim();
       const rate = parsePriceRange(rowMatch[2]);
@@ -144,10 +147,12 @@ export function parseSections(lines: string[]): ReportSection[] {
       // A heading often carries its own arrival count ("New onions 15,000+
       // bags"). Split it off so the title reads as a title and the count can be
       // rendered as its own row.
-      const countMatch = line.match(/([0-9][0-9,.]*\s*\+?)\s*(bags?|vehicles?|trucks?|lorr(?:y|ies)|loads?|quintals?|kgs?|tonn?es?|boxes|lots?)\b/i);
+      // A range such as "1-2 loads" is one count, not "2 loads" with a stray "1-".
+      const countMatch = line.match(/([0-9][0-9,.]*(?:\s*[-–]\s*[0-9][0-9,.]*)?\s*\+?)\s*(bags?|vehicles?|trucks?|lorr(?:y|ies)|loads?|quintals?|kgs?|tonn?es?|boxes|lots?)\b/i);
       const count = countMatch ? `${countMatch[1].replace(/\s+/g, '')} ${countMatch[2].toLowerCase()}` : null;
       const title = line
         .replace(countMatch ? countMatch[0] : '', ' ')
+        .replace(/[\s:\-|]*\bonly\s*$/i, '') // "Maharashtra old onions. Only 1-2 loads" -> drop the dangling "Only"
         .replace(/[:\-|]+\s*$/, '')
         .replace(/^[\s:\-|]+/, '') // "325+ TRUCKS - X" leaves "- X" once the count is split off
         .replace(/\s{2,}/g, ' ')
