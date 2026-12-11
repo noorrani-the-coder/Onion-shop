@@ -3,6 +3,7 @@ import sharp from 'sharp';
 import { createWorker, PSM } from 'tesseract.js';
 import { PaddleOcr } from './paddleOcr';
 import { NemotronParse } from './nemotronParse';
+import { GeminiVision } from './geminiVision';
 import { scoreTranscript } from './readerScore';
 
 /**
@@ -130,6 +131,18 @@ export class ImageTranscriber {
       );
       const best = scored[0].c;
       return { text: best.text, source: dims(best.sentWidth), reader: best.reader };
+    }
+
+    // 1b. Neither primary reader produced text (e.g. Nemotron is down and
+    // PaddleOCR is off on a small host): ask Gemini before settling for Tesseract.
+    if (GeminiVision.isConfigured) {
+      try {
+        const g = await GeminiVision.transcribe(imageBuffer);
+        console.log('Image readers: primary readers failed -> using gemini');
+        return { text: g.text, source: dims(Math.min(meta.width as number, 1600)), reader: 'gemini' };
+      } catch (err) {
+        console.warn('Gemini failed:', (err as Error).message);
+      }
     }
 
     // 2. Ollama vision, only if a key is configured (optional).
