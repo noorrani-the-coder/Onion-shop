@@ -15,6 +15,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import sharp from 'sharp';
 
 interface OcrLine {
   text: string;
@@ -55,12 +56,12 @@ function getEngine(): Promise<OcrEngine> {
  *
  *   ENABLE_PADDLE_OCR=true   force on
  *   ENABLE_PADDLE_OCR=false  force off
- *   (unset)                  on only if the container/host has >= 1.5 GB
+ *   (unset)                  on only if the container/host has >= 1 GB
  *
  * With it off, images are read by Nemotron (if NVIDIA_API_KEY is set), then
  * Tesseract. The limit is read from the container's cgroup when there is one.
  */
-const MIN_PADDLE_BYTES = 1.5 * 1024 * 1024 * 1024;
+const MIN_PADDLE_BYTES = 1 * 1024 * 1024 * 1024;
 
 function memoryLimitBytes(): number {
   const constrained = (process as any).constrainedMemory?.() as number | undefined;
@@ -91,7 +92,16 @@ export const PaddleOcr = {
     const engine = await getEngine();
     // The engine reads from a file path, not a buffer.
     const file = path.join(os.tmpdir(), `ocr-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.png`);
-    await fs.promises.writeFile(file, image);
+    // Detection runs at the image's full size and builds its input from plain JS
+    // arrays, so a 1440x2566 poster peaks above 1 GB. Text on these posters is
+    // large; a long side of PADDLE_MAX_SIDE keeps it readable at a fraction of the memory.
+    const maxSide = Number(process.env.PADDLE_MAX_SIDE) || 960;
+    const prepared = await sharp(image)
+      .rotate()
+      .resize({ width: maxSide, height: maxSide, fit: 'inside', withoutEnlargement: true })
+      .png()
+      .toBuffer();
+    await fs.promises.writeFile(file, prepared);
     let result: Awaited<ReturnType<OcrEngine['detect']>>;
     try {
       result = await engine.detect(file);
@@ -102,7 +112,9 @@ export const PaddleOcr = {
     if (!lines.length) throw new Error('No text could be read from that image.');
 
     const meanConfidence = lines.reduce((s, l) => s + (l.mean ?? 0), 0) / lines.length;
-    const text = looksLikeArrivalsBoard(lines) ? arrivalsText(lines) : plainText(lines);
+    const rawText = looksLikeArrivalsBoard(lines) ? arrivalsText(lines) : plainText(lines);
+    // PaddleOCR sometimes returns full-width brackets, which the row parser does not accept.
+    const text = rawText.replace(/（/g, '(').replace(/）/g, ')');
     return { text, lines: lines.length, meanConfidence };
   },
 };
