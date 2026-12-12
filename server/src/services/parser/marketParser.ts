@@ -119,7 +119,8 @@ export function parseSections(lines: string[]): ReportSection[] {
 
     // "1-2 lot 4200-4500" is a priced row whose label is a lot size, not an
     // arrivals count: it ends in a rate range, which a count line never does.
-    const isLotRow = isCount && /^\s*\d+\s*(?:[-–]\s*\d+)?\s+(?:lots?|loads?)\b/i.test(line) && /\d\s*[-–—]\s*\d[\d,]*\s*$/.test(line);
+    // ("Garva 1-2 lot : 3800-4000" too: the lot word sits just before the rate.)
+    const isLotRow = isCount && /\b(?:lots?|loads?)\b\s*[:.\-–—|]*\s*(?:₹|Rs\.?|INR)?\s*\d[\d,]*\s*[-–—]\s*\d[\d,]*\s*$/i.test(line);
     const rowMatch = !isCount || isLotRow ? line.match(ROW_LINE_RE) : null;
     if (rowMatch) {
       const label = rowMatch[1].replace(/[.\s]+$/, '').trim();
@@ -157,7 +158,10 @@ export function parseSections(lines: string[]): ReportSection[] {
         .replace(/^[\s:\-|]+/, '') // "325+ TRUCKS - X" leaves "- X" once the count is split off
         .replace(/\s{2,}/g, ' ')
         .trim();
-      if (title) {
+      if (!/[A-Za-z]{3,}/.test(title) && count && current) {
+        // A count on a line of its own ("30,000+ bags" under its heading) belongs to that heading.
+        current.count = count;
+      } else if (title) {
         if (current && current.rows.length === 0) {
           // Two headings in a row ("Karnataka" / "New onions 90,000+ bags") are one
           // heading in two parts: keep both rather than letting the second replace
@@ -289,8 +293,9 @@ export function normalizeWeather(text: string): string | null {
   if (/⛅|partly/i.test(text)) return 'Partly Cloudy';
   if (/🌫️|fog|mist|haze/i.test(text)) return 'Foggy';
 
-  const m = text.match(/weather\s*[:\-\s]*([a-zA-Z\u{1F300}-\u{1F9FF}]+)/iu);
-  if (m) return m[1].trim();
+  const m = text.match(/weather[^\S\r\n]*[:\-]?[^\S\r\n]*([a-zA-Z\u{1F300}-\u{1F9FF}]+)/iu);
+  // Same line only: a bare "Weather" (its icon unread) must not pick up the next line ("Rates for 100 kg").
+  if (m && !/^rates?$/i.test(m[1].trim())) return m[1].trim();
 
   return null;
 }
