@@ -71,7 +71,82 @@ const ROW_LINE_RE =
  * join the heading above it, one section's price can never surface under
  * another's title.
  */
-export function parseSections(lines: string[]): ReportSection[] {
+/** Markdown and table decoration the readers add around otherwise plain lines. */
+function cleanLine(raw: string): string {
+  return raw
+    .replace(/^\s*#{1,6}\s+/, '')               // "## KARNATAKA"
+    .replace(/^\s*(?:[-*•·▪►>]+)\s+/, '')        // "- Big 4000-5000", "* Big: ..."
+    .replace(/\*\*|__/g, '')                     // bold
+    .replace(/^\s*\|/, '')                       // "| Big | 4000-5000 |"
+    .replace(/\|\s*$/, '')
+    .replace(/\s*\|\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+const COUNT_WORD_RE = /\b(?:bags?|vehicles?|trucks?|lorr(?:y|ies)|loads?|quintals?|kgs?|tonn?es?|boxes|lots?)\b/i;
+
+/**
+ * Drops what some posters print after a rate: a unit ("/qtl", "per quintal"),
+ * a remark in brackets ("(up 100)") or a word or two ("steady"). Never touches
+ * a tail that carries a count word, so "Karnataka 60,000 bags" stays a heading.
+ */
+function stripRowExtras(line: string): string {
+  let s = line.replace(/(\d)\s*(?:\/|per\s+)\s*(?:qtl|quintal|100\s*kgs?|kgs?)\b\.?\s*$/i, '$1');
+  const paren = s.match(/\s*\(([^)]*)\)\s*$/);
+  if (paren && paren.index !== undefined && !COUNT_WORD_RE.test(paren[1]) && /\d/.test(s.slice(0, paren.index))) {
+    s = s.slice(0, paren.index);
+  }
+  const tail = s.match(/(\d)\s+((?:[A-Za-z]{2,}\s*){1,3})$/);
+  if (tail && tail.index !== undefined && !COUNT_WORD_RE.test(tail[2])) s = s.slice(0, tail.index + 1);
+  return s.trim();
+}
+
+const BARE_RANGE_RE = /^(?:₹|Rs\.?)?\s*\d[\d,]*\s*(?:[-–—/]|to)\s*(?:₹|Rs\.?)?\s*\d[\d,]*$/i;
+/** A line that can be a row's label: words, maybe a lot size ("Garva 1-2 lot"), and no rate, count or report furniture. */
+function isLabelish(l: string): boolean {
+  return /[A-Za-z]{3,}/.test(l)
+    && !/\d\s*[-–—/]\s*\d[\d,]*\s*$/.test(l)
+    && !/\b(?:bags?|vehicles?|trucks?|lorr(?:y|ies)|quintals?|kgs?|tonn?es?|boxes)\b/i.test(l)
+    && !META_LINE_RE.test(l);
+}
+const SWAPPED_ROW_RE = /^((?:₹|Rs\.?\s*)?\d{3,}[\d,]*\s*(?:[-–—/]|to)\s*(?:₹|Rs\.?\s*)?\d{3,}[\d,]*)\s+([A-Za-z][A-Za-z ()/.&'%]*)$/i;
+
+/**
+ * Puts a poster's rows back together when the reader split them up:
+ *   "3200-3600 Big"                -> "Big 3200-3600"
+ *   "Big." / "3200-3600"           -> "Big. 3200-3600"        (label, then rate, on the next line)
+ *   "Big." "Mukkal" / "3200-3600" "2800-3200"                 (a column of labels, then a column of rates)
+ */
+function rejoinRows(input: string[]): string[] {
+  const lines = input.map(l => l.trim()).filter(Boolean).map(l => {
+    const m = l.match(SWAPPED_ROW_RE);
+    return m && !COUNT_WORD_RE.test(m[2]) ? `${m[2].trim()} ${m[1].trim()}` : l;
+  });
+
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    // A run of rate-only lines directly after label-only lines: pair them in order.
+    if (BARE_RANGE_RE.test(lines[i])) {
+      let end = i;
+      while (end < lines.length && BARE_RANGE_RE.test(lines[end])) end++;
+      const rates = lines.slice(i, end);
+      let labelCount = 0;
+      while (labelCount < rates.length && labelCount < out.length && isLabelish(out[out.length - 1 - labelCount])) labelCount++;
+      if (labelCount === rates.length) {
+        const labels = out.splice(out.length - labelCount, labelCount);
+        labels.forEach((label, k) => out.push(`${label} ${rates[k]}`));
+        i = end - 1;
+        continue;
+      }
+    }
+    out.push(lines[i]);
+  }
+  return out;
+}
+
+export function parseSections(rawLines: string[]): ReportSection[] {
+  const lines = rejoinRows(rawLines.map(cleanLine));
   const sections: ReportSection[] = [];
   let current: ReportSection | null = null;
 
@@ -83,9 +158,20 @@ export function parseSections(lines: string[]): ReportSection[] {
   };
 
   for (let idx = 0; idx < lines.length; idx++) {
-    const raw = lines[idx];
-    const line = raw.trim();
+    let line = lines[idx].trim();
     if (!line) continue;
+
+    // A rate followed by a unit or remark ("Big 4000-4500 /qtl", "... steady"):
+    // read the row without the tail, but only when that makes it a clean row.
+    const bare = stripRowExtras(line);
+    const bareRow = bare !== line ? bare.match(ROW_LINE_RE) : null;
+    if (bareRow && !COUNT_WORD_RE.test(bare)) {
+      // A bare number left over ("MAHARASHTRA 2026 Onions") is not a rate: keep it
+      // only if it is a range or a unit was what we removed.
+      const isRange = /\d\s*(?:[-–—/]|to)\s*\d/i.test(bareRow[2]);
+      const hadUnit = /(?:\/|per\s)/i.test(line.slice(bare.length));
+      if (isRange || hadUnit) line = bare;
+    }
 
     // Bag/vehicle counts ("New onions 15,000+ bags") are part of a heading, not
     // a price, so they must never be read as a row.
@@ -119,11 +205,22 @@ export function parseSections(lines: string[]): ReportSection[] {
 
     // "1-2 lot 4200-4500" is a priced row whose label is a lot size, not an
     // arrivals count: it ends in a rate range, which a count line never does.
-    const isLotRow = isCount && /^\s*\d+\s*(?:[-–]\s*\d+)?\s+(?:lots?|loads?)\b/i.test(line) && /\d\s*[-–—]\s*\d[\d,]*\s*$/.test(line);
+    // ("Garva 1-2 lot : 3800-4000" too: the lot word sits just before the rate.)
+    const isLotRow = isCount && /\b(?:lots?|loads?)\b\s*[:.\-–—|]*\s*(?:₹|Rs\.?|INR)?\s*\d[\d,]*\s*[-–—]\s*\d[\d,]*\s*$/i.test(line);
     const rowMatch = !isCount || isLotRow ? line.match(ROW_LINE_RE) : null;
     if (rowMatch) {
-      const label = rowMatch[1].replace(/[.\s]+$/, '').trim();
-      const rate = parsePriceRange(rowMatch[2]);
+      let label = rowMatch[1].replace(/[.\s]+$/, '').trim();
+      let rate = parsePriceRange(rowMatch[2]);
+      // "Big 3200 3600": a range printed with a space and no dash leaves the low
+      // end on the label and the high end as the rate.
+      const spaced = label.match(/^(.*?[A-Za-z].*?)\s+(\d{3,5})$/);
+      if (spaced && /^\d{3,5}$/.test(rowMatch[2].replace(/,/g, '').trim())) {
+        const joined = parsePriceRange(`${spaced[2]}-${rowMatch[2].replace(/,/g, '').trim()}`);
+        if (joined) {
+          label = spaced[1].replace(/[.\s]+$/, '').trim();
+          rate = joined;
+        }
+      }
       // A label may open with a digit ("60% of new onions kaccha Rates"), but it
       // must still be words: a bare date or number is never a grade.
       if (label && rate && /[A-Za-z]{3,}/.test(label)) {
@@ -157,7 +254,10 @@ export function parseSections(lines: string[]): ReportSection[] {
         .replace(/^[\s:\-|]+/, '') // "325+ TRUCKS - X" leaves "- X" once the count is split off
         .replace(/\s{2,}/g, ' ')
         .trim();
-      if (title) {
+      if (!/[A-Za-z]{3,}/.test(title) && count && current) {
+        // A count on a line of its own ("30,000+ bags" under its heading) belongs to that heading.
+        current.count = count;
+      } else if (title) {
         if (current && current.rows.length === 0) {
           // Two headings in a row ("Karnataka" / "New onions 90,000+ bags") are one
           // heading in two parts: keep both rather than letting the second replace
@@ -283,14 +383,15 @@ export function parseArrivalsAndTrucks(text: string): {
  */
 export function normalizeWeather(text: string): string | null {
   if (!text) return null;
-  if (/☁️|cloud|overcast|cloudy|🌥️/i.test(text)) return 'Cloudy';
-  if (/☀️|sunny|clear|hot/i.test(text)) return 'Sunny';
-  if (/🌧️|rain|raining|wet|shower/i.test(text)) return 'Rainy';
-  if (/⛅|partly/i.test(text)) return 'Partly Cloudy';
-  if (/🌫️|fog|mist|haze/i.test(text)) return 'Foggy';
+  if (/☁️|🌥️|\b(?:cloud|clouds|cloudy|overcast)\b/i.test(text)) return 'Cloudy';
+  if (/☀️|\b(?:sunny|clear|hot)\b/i.test(text)) return 'Sunny';
+  if (/🌧️|\b(?:rain|rainy|raining|wet|showers?)\b/i.test(text)) return 'Rainy';
+  if (/⛅|\bpartly\b/i.test(text)) return 'Partly Cloudy';
+  if (/🌫️|\b(?:fog|foggy|mist|haze)\b/i.test(text)) return 'Foggy';
 
-  const m = text.match(/weather\s*[:\-\s]*([a-zA-Z\u{1F300}-\u{1F9FF}]+)/iu);
-  if (m) return m[1].trim();
+  const m = text.match(/weather[^\S\r\n]*[:\-]?[^\S\r\n]*([a-zA-Z\u{1F300}-\u{1F9FF}]+)/iu);
+  // Same line only: a bare "Weather" (its icon unread) must not pick up the next line ("Rates for 100 kg").
+  if (m && !/^rates?$/i.test(m[1].trim())) return m[1].trim();
 
   return null;
 }
@@ -411,8 +512,12 @@ export function parseMarketReportDeterministic(rawMessage: string): {
   }
 
   // 5. Weather & Sales
-  const weather = normalizeWeather(text);
-  const salesStatus = normalizeSalesStatus(text);
+  // Read these only from the lines that talk about them: matched over the whole
+  // message, "Hotel quality" reads as hot weather and a "Medium" row as normal sales.
+  const weatherText = lines.filter(l => /weather|☀|⛅|☁|🌧|🌥|🌫|\b(?:sunny|cloudy|rainy|raining|foggy|overcast)\b/i.test(l)).join('\n');
+  const salesText = lines.filter(l => /\bsales?\b|\bselling\b|\bslow\b|\bfast\b|\btez\b/i.test(l)).join('\n');
+  const weather = normalizeWeather(weatherText);
+  const salesStatus = normalizeSalesStatus(salesText);
 
   // 6. Maharashtra Onion Grades
   const mhRates: MarketReportNormalized['maharashtra'] = {

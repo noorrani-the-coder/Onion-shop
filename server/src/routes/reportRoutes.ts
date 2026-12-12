@@ -65,6 +65,25 @@ function addVehicleTotalWarnings(arrivals: ReturnType<typeof parseArrivalsMessag
 }
 
 /**
+ * Rate lines in the text that did not become a row. Whatever the cause (an odd
+ * layout, a heading read as a row), the person checking the poster should hear
+ * about it instead of finding a missing grade after it is sent.
+ */
+function addMissingRowWarnings(extraction: any, text: string): void {
+  const sections = extraction?.data?.sections;
+  if (!Array.isArray(sections) || !Array.isArray(extraction.warnings)) return;
+  const parsed = sections.reduce((n: number, s: any) => n + (s.rows?.length ?? 0), 0);
+  const rateLines = text.split(/\r?\n/).filter(
+    l => /\d{3,}\s*(?:[-–—]|to)\s*\d{3,}/i.test(l) && !/\d{1,2}[./-]\d{1,2}[./-]\d{2,4}/.test(l)
+  ).length;
+  if (rateLines > parsed) {
+    extraction.warnings.push(
+      `The text has ${rateLines} lines with a rate range, but only ${parsed} rates were placed in the poster. A row may be missing — please check against the original.`
+    );
+  }
+}
+
+/**
  * POST /api/reports/extract-image
  *
  * Reads a photographed or forwarded report and returns the same extraction the
@@ -122,6 +141,7 @@ router.post('/extract-image', acceptImage, async (req: Request, res: Response): 
 
     const tExtract = Date.now();
     const extraction = await aiExtractor.extractMarketReport(transcript.text);
+    addMissingRowWarnings(extraction, transcript.text);
     console.log(`[extract-image] structure ${Date.now() - tExtract}ms`);
     res.json({
       ...extraction,
@@ -171,6 +191,7 @@ router.post('/extract', async (req: Request, res: Response): Promise<void> => {
     }
 
     const extraction = await aiExtractor.extractMarketReport(message);
+    addMissingRowWarnings(extraction, message);
 
     res.json(extraction);
   } catch (err: any) {
