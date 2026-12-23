@@ -109,10 +109,61 @@ function looksLikeMarketHeading(line: string): boolean {
   return line.trim().length >= 4;
 }
 
+/** The table's own column headings ("ITEM", "BAGS", "ITEM BAGS VEHICLES"), never a market or a product. */
+const TABLE_HEADER_RE = /^(?:item|product|commodity|bags?|vehicles?|trucks?|arrivals?|particulars)(?:\s+(?:item|bags?|vehicles?|trucks?|arrivals?))*$/i;
+
+/**
+ * Puts a table back into one product per line. Readers that see a table as
+ * cells return it three ways:
+ *
+ *     ONION 56,640 BAGS 212 VEHICLES      (what the parser reads as it is)
+ *     ONION 56,640 212                    (units only in the column headings)
+ *     ONION / 56,640 / 212                (one cell per line)
+ *
+ * The last two are rewritten into the first. Only done when the message has
+ * BAGS and VEHICLES column headings, so ordinary prose is left alone.
+ */
+function rejoinTableRows(rawInput: string[]): string[] {
+  // "TOTAL VEHICLES" with the sum on the next line ("287 + 18 = 305") is one line.
+  const input: string[] = [];
+  for (let i = 0; i < rawInput.length; i++) {
+    const cur = rawInput[i].trim();
+    const next = (rawInput[i + 1] ?? '').trim();
+    if (/^TOTAL\s+(?:VEHICLES?|TRUCKS?)$/i.test(cur) && /^[\d+\s=,]+$/.test(next) && /\d/.test(next)) {
+      input.push(`${cur} ${next}`);
+      i++;
+    } else {
+      input.push(rawInput[i]);
+    }
+  }
+  const text = input.join('\n');
+  if (!/\bBAGS?\b/i.test(text) || !/\b(?:VEHICLES?|TRUCKS?)\b/i.test(text)) return input;
+
+  const NAME = /^[A-Za-z][A-Za-z .&/()-]*$/;
+  const NUM = /^\d[\d,]*$/;
+  const lines = input.map(l => l.trim()).filter(Boolean);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const inline = line.match(/^([A-Za-z][A-Za-z .&/()-]*?)\s*[:\-|]?\s+(\d[\d,]*)\s+(\d[\d,]*)$/);
+    if (inline && !TABLE_HEADER_RE.test(inline[1].trim()) && !/^(?:total|date)\b/i.test(inline[1].trim())) {
+      out.push(`${inline[1].trim()} ${inline[2]} BAGS ${inline[3]} VEHICLES`);
+      continue;
+    }
+    if (NAME.test(line) && !TABLE_HEADER_RE.test(line) && NUM.test(lines[i + 1] ?? '') && NUM.test(lines[i + 2] ?? '')) {
+      out.push(`${line} ${lines[i + 1]} BAGS ${lines[i + 2]} VEHICLES`);
+      i += 2;
+      continue;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
 export function parseArrivalsMessage(message: string): ArrivalsParseResult {
   const warnings: string[] = [];
   const unparsedLines: string[] = [];
-  const lines = message.split(/\r?\n/);
+  const lines = rejoinTableRows(message.split(/\r?\n/));
 
   let committeeName = DEFAULT_COMMITTEE;
   let location = DEFAULT_LOCATION;
@@ -130,6 +181,9 @@ export function parseArrivalsMessage(message: string): ArrivalsParseResult {
     const line = raw.trim();
     if (!line) continue;
     const upper = line.toUpperCase();
+
+    // "ITEM  BAGS  VEHICLES": column headings, not a market name.
+    if (TABLE_HEADER_RE.test(line)) continue;
 
     if (!sawCommitteeLine && (upper.includes('MARKET COMMITTEE') || upper.startsWith('APMC '))) {
       if (upper.includes('MARKET COMMITTEE')) {
@@ -166,7 +220,11 @@ export function parseArrivalsMessage(message: string): ArrivalsParseResult {
     }
 
     const row = ROW_RE.exec(line);
-    if (row?.groups) {
+    // A phone number in the footer ("+91 9986669488") fits the row shape but is
+    // no arrival count: no market receives millions of bags or vehicles.
+    const absurd = row?.groups
+      && (row.groups.arrival.replace(/,/g, '').length > 7 || row.groups.vehicles.replace(/,/g, '').length > 5);
+    if (row?.groups && !absurd) {
       if (!current) {
         // Rows before any heading still belong somewhere.
         current = { name: 'MARKET ARRIVALS', products: [] };
@@ -205,7 +263,11 @@ export function parseArrivalsMessage(message: string): ArrivalsParseResult {
   }
 
   const populated = markets.filter(m => m.products.length > 0);
-  if (populated.length !== markets.length) {
+  // Only an empty heading between two real markets is worth a warning; text before
+  // the first (a screenshot's "Reels") or after the last (the shop's footer) is noise.
+  const lastPopulated = markets.lastIndexOf(populated[populated.length - 1]);
+  const firstPopulated = markets.findIndex(m => m.products.length > 0);
+  if (markets.slice(Math.max(firstPopulated, 0), Math.max(lastPopulated, 0)).some(m => m.products.length === 0)) {
     warnings.push('Dropped a market heading that had no arrival rows under it.');
   }
   if (populated.length === 0) {
