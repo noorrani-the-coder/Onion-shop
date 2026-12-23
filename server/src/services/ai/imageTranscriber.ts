@@ -130,6 +130,22 @@ export class ImageTranscriber {
         '-> using', scored[0].c.reader
       );
       const best = scored[0].c;
+
+      // An arrivals board prints its own vehicle totals. If the best local read
+      // does not add up to them, a row was lost or misread: give Gemini a go and
+      // take its read when it does add up (or is simply better).
+      if (scored[0].s.totalsOk === false && GeminiVision.isConfigured) {
+        try {
+          const g = await GeminiVision.transcribe(imageBuffer);
+          const gs = scoreTranscript(g.text);
+          console.log(`Image readers: ${best.reader} totals did not match -> gemini=${gs.score.toFixed(1)} (${gs.detail})`);
+          if (gs.totalsOk === true || gs.score > scored[0].s.score) {
+            return { text: g.text, source: dims(Math.min(meta.width as number, 1600)), reader: 'gemini' };
+          }
+        } catch (err) {
+          console.warn('Gemini second opinion failed:', (err as Error).message);
+        }
+      }
       return { text: best.text, source: dims(best.sentWidth), reader: best.reader };
     }
 

@@ -59,7 +59,7 @@ export class NemotronParse {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
         body: form,
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(30_000),
       });
       if (res.ok || (res.status !== 429 && res.status < 500) || attempt === 2) break;
       await new Promise(r => setTimeout(r, 2000 * (attempt + 1)));

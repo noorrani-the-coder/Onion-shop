@@ -13,7 +13,13 @@ import { parseArrivalsMessage } from '../parser/arrivalsParser';
  * This is a tie-breaker between readers, not a verdict on correctness: the
  * verify screen still has to confirm every number.
  */
-export function scoreTranscript(text: string): { score: number; kind: 'arrivals' | 'rates' | 'unknown'; detail: string } {
+export function scoreTranscript(text: string): {
+  score: number;
+  kind: 'arrivals' | 'rates' | 'unknown';
+  detail: string;
+  /** Arrivals only: did every market's vehicle count match the printed total? null when there is nothing to check against. */
+  totalsOk: boolean | null;
+} {
   const arrivals = parseArrivalsMessage(text);
   const markets = arrivals.data.markets;
   const products = markets.reduce((n, m) => n + m.products.length, 0);
@@ -29,13 +35,14 @@ export function scoreTranscript(text: string): { score: number; kind: 'arrivals'
       if (read === printed) matched++;
     });
     score += matched * 50;
-    return { score, kind: 'arrivals', detail: `${products} rows, ${matched}/${parts.length} market totals match` };
+    const totalsOk = parts.length ? matched === parts.length && markets.length === parts.length : null;
+    return { score, kind: 'arrivals', detail: `${products} rows, ${matched}/${parts.length} market totals match`, totalsOk };
   }
 
   const ranges = (text.match(/\d{3,5}\s*[-–]\s*\d{3,5}/g) ?? []).length;
   const digits = (text.match(/\d+/g) ?? []).length;
   if (ranges > 0) {
-    return { score: ranges * 10 + digits * 0.1, kind: 'rates', detail: `${ranges} price ranges` };
+    return { score: ranges * 10 + digits * 0.1, kind: 'rates', detail: `${ranges} price ranges`, totalsOk: null };
   }
-  return { score: digits * 0.1, kind: 'unknown', detail: `${digits} numbers` };
+  return { score: digits * 0.1, kind: 'unknown', detail: `${digits} numbers`, totalsOk: null };
 }

@@ -18,6 +18,7 @@ const PROMPT = [
   'Rules:',
   '- One line of output per printed line. Keep a label and its price/number on the same line, e.g. "Big (Hotel quality) 4000-5000".',
   '- Put each section heading on its own line, followed by its rows.',
+  '- For a table, write each table row on ONE line with its cells separated by single spaces (e.g. "ONION 56,640 212"), and the column headings on one line (e.g. "ITEM BAGS VEHICLES"). Never put one cell per line.',
   '- Copy numbers digit for digit, keeping commas, "+" and ranges. Never guess, round or fix a number.',
   '- Do not describe the picture, do not add commentary, do not use markdown or code fences.',
   '- Ignore logos and decoration that contain no words.',
